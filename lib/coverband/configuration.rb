@@ -335,10 +335,10 @@ module Coverband
 
     private
 
-<<<<<<< HEAD
     def redis_url
       @redis_url || ENV['COVERBAND_REDIS_URL'] || ENV['REDIS_URL']
-=======
+    end
+
     def registered_trackers
       @registered_trackers ||= {}
     end
@@ -351,7 +351,6 @@ module Coverband
       end
       Coverband::Collectors::TrackerRegistry.validate_report_route!(entry.name, tracker.class)
       tracker
->>>>>>> 13da829f618f315a32cb2eaef51d62fa59f4c477
     end
 
     def redis_store_options
