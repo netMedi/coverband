@@ -17,24 +17,39 @@ module Coverband
 
       def initialize(roots)
         @cache = {}
-        @roots = normalize(roots)
+        @roots_regexp = Regexp.union(convert_roots(roots))
       end
 
       def convert(file)
         @cache[file] ||= begin
-                           relative_file = file
-                           @roots.each do |root|
-                             relative_file = file.gsub(/^#{root}/, '.')
-                             break relative_file if relative_file.start_with?('.')
-                           end
-                           relative_file
-                         end
+          relative_file = file.sub(@roots_regexp, "./")
+
+          if relative_file == file && !file.start_with?(".") && File.exist?(file)
+            real_file = File.realpath(file)
+            new_relative_file = real_file.sub(@roots_regexp, "./")
+            relative_file = ((new_relative_file == real_file) ? file : new_relative_file)
+          end
+
+          relative_file
+        end
       end
 
       private
 
-      def normalize(paths)
-        paths.map { |root| File.expand_path(root) }
+      def convert_roots(roots)
+        roots.flat_map { |root|
+          items = []
+          expanded = File.expand_path(root)
+          expanded += "/" unless expanded.end_with?("/")
+          items << /^#{Regexp.escape(expanded)}/
+
+          if File.exist?(root)
+            real = File.realpath(root)
+            real += "/" unless real.end_with?("/")
+            items << /^#{Regexp.escape(real)}/
+          end
+          items
+        }.uniq
       end
     end
   end

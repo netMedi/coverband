@@ -1,107 +1,125 @@
 # frozen_string_literal: true
 
-require File.expand_path('../test_helper', File.dirname(__FILE__))
+require File.expand_path("../test_helper", File.dirname(__FILE__))
 
 class BaseTest < Minitest::Test
   def setup
+    Coverband.configuration.reset
     super
     Coverband.configuration.reset
     Coverband.configure do |config|
-      config.root                = Dir.pwd
-      config.s3_bucket           = nil
-      config.root_paths          = ['/app_path/']
-      config.ignore              = ['config/envionments']
-      config.reporter            = 'std_out'
-      config.store               = Coverband::Adapters::RedisStore.new(Coverband::Test.redis, redis_namespace: 'coverband_test')
+      config.root = Dir.pwd
+      config.root_paths = ["/app_path/"]
+      config.ignore = ["config/environments"]
+      config.store = Coverband::Adapters::RedisStore.new(Coverband::Test.redis, redis_namespace: "coverband_test")
     end
   end
 
-  test 'ignore works with equal' do
-    coverband = Coverband::Collectors::Coverage.instance.reset_instance
-    expected = ['vendor/', '.erb$', '.slim$', '/tmp', 'internal:prelude', 'schema.rb', 'config/envionments']
+  test "ignore works with equal" do
+    Coverband::Collectors::Coverage.instance.reset_instance
+    expected = ["vendor/", "/tmp", "internal:prelude", "db/schema.rb", ".erb$", ".haml$", ".slim$", "config/environments"].map { |str| Regexp.new(str) }
     assert_equal expected, Coverband.configuration.ignore
   end
 
-  test 'ignore works with plus equal' do
+  test "ignore works with plus equal" do
     Coverband.configure do |config|
-      config.ignore += ['config/initializers']
+      config.ignore += ["config/initializers"]
     end
-    coverband = Coverband::Collectors::Coverage.instance.reset_instance
-    expected = ['vendor/',
-                '.erb$',
-                '.slim$',
-                '/tmp',
-                'internal:prelude',
-                'schema.rb',
-                'config/envionments',
-                'config/initializers']
+    Coverband::Collectors::Coverage.instance.reset_instance
+    expected = ["vendor/",
+      "/tmp",
+      "internal:prelude",
+      "db/schema.rb",
+      ".erb$",
+      ".haml$",
+      ".slim$",
+      "config/environments",
+      "config/initializers"].map { |str| Regexp.new(str) }
     assert_equal expected, Coverband.configuration.ignore
   end
 
-  test 'ignore' do
+  test "ignore" do
     Coverband::Collectors::Coverage.instance.reset_instance
-    assert !Coverband.configuration.gem_paths.first.nil?
+    assert !Coverband.configuration.ignore.first.nil?
   end
 
-  test 'gem_paths' do
-    Coverband::Collectors::Coverage.instance.reset_instance
-    assert !Coverband.configuration.gem_paths.first.nil?
-  end
-
-  test 'groups' do
-    Coverband::Collectors::Coverage.instance.reset_instance
-    Coverband.configuration.track_gems = true
-    assert_equal %w[App Gems], Coverband.configuration.groups.keys
-  end
-
-  test 'all_root_paths' do
+  test "all_root_paths" do
     Coverband::Collectors::Coverage.instance.reset_instance
     current_paths = Coverband.configuration.root_paths.dup
     # verify previous bug fix
-    # it would extend the root_paths instance variable on each invokation
+    # it would extend the root_paths instance variable on each invocation
     Coverband.configuration.all_root_paths
     Coverband.configuration.all_root_paths
     assert_equal current_paths, Coverband.configuration.root_paths
   end
 
-  test 's3 options' do
-    Coverband::Collectors::Coverage.instance.reset_instance
-    Coverband.configure do |config|
-      config.s3_bucket = 'bucket'
-      config.s3_region = 'region'
-      config.s3_access_key_id = 'key_id'
-      config.s3_secret_access_key = 'secret'
-    end
-    assert_equal 'bucket', Coverband.configuration.s3_bucket
-    assert_equal 'region', Coverband.configuration.s3_region
-    assert_equal 'key_id', Coverband.configuration.s3_access_key_id
-    assert_equal 'secret', Coverband.configuration.s3_secret_access_key
-  end
-
-  test 'store raises issues' do
+  test "store raises when not set to supported adapter" do
     Coverband::Collectors::Coverage.instance.reset_instance
     assert_raises RuntimeError do
       Coverband.configure do |config|
-        config.store = 'fake'
+        config.store = "fake"
       end
     end
   end
 
-  test 'use_oneshot_lines_coverage' do
-    refute Coverband.configuration.use_oneshot_lines_coverage
+  test "store defaults to redis store" do
+    Coverband::Collectors::Coverage.instance.reset_instance
+    assert_equal Coverband.configuration.store.class, Coverband::Adapters::RedisStore
+  end
 
-    Coverband.configuration.stubs(:one_shot_coverage_implemented_in_ruby_version?).returns(true)
-    Coverband.configuration.use_oneshot_lines_coverage = true
-    assert Coverband.configuration.use_oneshot_lines_coverage
-
-    Coverband.configuration.use_oneshot_lines_coverage = false
-    refute Coverband.configuration.use_oneshot_lines_coverage
-
-    Coverband.configuration.stubs(:one_shot_coverage_implemented_in_ruby_version?).returns(false)
-    exception = assert_raises Exception do
-      Coverband.configuration.use_oneshot_lines_coverage = true
+  test "removed settings are ignored with a warning saying how to upgrade" do
+    Coverband::Collectors::Coverage.instance.reset_instance
+    Coverband.configuration.reset
+    logger = Logger.new(log = StringIO.new)
+    Coverband.configure do |config|
+      config.logger = logger
+      config.api_key = "test-key"
+      config.reporter = "std_out"
     end
-    assert_equal 'One shot line coverage is only available in ruby >= 2.6', exception.message
-    refute Coverband.configuration.use_oneshot_lines_coverage
+
+    assert_match "config.api_key was removed in 7.0 and is ignored", log.string
+    assert_match "coverband.io is no longer maintained", log.string
+    assert_match "config.reporter was removed in 7.0 and is ignored", log.string
+    assert_equal Coverband::Adapters::RedisStore, Coverband.configuration.store.class
+    refute_respond_to Coverband.configuration, :api_key
+  end
+
+  test "redis_url with rediss:// scheme for TLS support" do
+    Coverband::Collectors::Coverage.instance.reset_instance
+    Coverband.configuration.reset
+    # Verify that rediss:// URLs (TLS) can be configured
+    # The Redis gem will automatically enable TLS when it sees the rediss:// scheme
+    Coverband.configure do |config|
+      config.redis_url = "rediss://my-elasticache.example.com:6379"
+    end
+
+    assert_equal "rediss://my-elasticache.example.com:6379", Coverband.configuration.redis_url
+  end
+
+  test "removed configuration options are not exposed" do
+    removed = %i[
+      s3_region
+      s3_bucket
+      s3_access_key_id
+      s3_secret_access_key
+      track_gems
+      gem_details
+      simulate_oneshot_lines_coverage
+      reporter
+      api_key
+      service_url
+      coverband_timeout
+      service_dev_mode
+      service_test_mode
+      process_type
+    ]
+    assert_equal removed.sort, Coverband::Configuration::REMOVED_SETTINGS.keys.sort
+
+    Coverband.configuration.logger = Logger.new(StringIO.new)
+    removed.each do |setting|
+      refute_respond_to Coverband.configuration, setting
+      Coverband.configuration.public_send(:"#{setting}=", "value")
+      refute Coverband.configuration.instance_variable_defined?(:"@#{setting}"), setting
+    end
   end
 end

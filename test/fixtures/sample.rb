@@ -1,16 +1,16 @@
 # Foo class
 class Foo
   def initialize
-    @foo = 'baz'
+    @foo = "baz"
   end
 
   def bar
     @foo
   end
 
-  #:nocov:
+  # :nocov:
   def skipped
     @foo * 2
   end
-  #:nocov:
+  # :nocov:
 end

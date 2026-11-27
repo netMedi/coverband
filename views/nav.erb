@@ -1,7 +1,7 @@
 
 <div id="header">
-  <a href='<%= base_path %>'>Coverband Admin</a> &nbsp;
-  <a href='<%= base_path %>settings'>Info</a> &nbsp;
+  <a href='<%= base_path %>'>Coverband Home</a> &nbsp;
+  <a href='<%= base_path %>settings'>Configuration</a> &nbsp;
   <% if Coverband.configuration.web_enable_clear %>
     <%= button("#{base_path}clear", 'clear coverage report', delete: true) %>
   <% end %>
@@ -25,12 +25,27 @@
 </ul>
 
 <ul class="extra_tabs">
-  <% if nav_options[:show_coverage_link] %>
+  <% if nav_options[:active_link] %>
     <li><a href='<%= base_path %>'>Coverage</a></li>
   <% end %>
   <% if Coverband.configuration.track_views %>
-    <li class='<%= nav_options[:show_coverage_link] ? 'active' : '' %>'>
-      <a href='<%= base_path %>view_tracker'>Views Tracker</a>
+    <li class='<%= nav_options[:active_link] == 'views_tracker' ? 'active' : '' %>'>
+      <a href='<%= base_path %>views_tracker'>Views Tracker</a>
+    </li>
+  <% end %>
+  <% if Coverband.configuration.track_routes %>
+    <li class='<%= nav_options[:active_link] == 'routes_tracker' ? 'active' : '' %>'>
+      <a href='<%= base_path %>routes_tracker'>Route Tracker</a>
+    </li>
+  <% end %>
+  <% if Coverband.configuration.track_query_bursts %>
+    <li class='<%= nav_options[:active_link] == 'query_bursts_tracker' ? 'active' : '' %>'>
+      <a href='<%= base_path %>query_bursts_tracker'>Query Burst Tracker</a>
+    </li>
+  <% end %>
+    <% if Coverband.configuration.track_translations %>
+    <li class='<%= nav_options[:active_link] == 'translations_tracker' ? 'active' : '' %>'>
+      <a href='<%= base_path %>translations_tracker'>Translations Tracker</a>
     </li>
   <% end %>
 </ul>

@@ -7,8 +7,9 @@
       </span>
       covered,
 
-      <span class="<%= coverage_css_class(source_file.covered_percent) %>">
-        <%= result.runtime_relevant_coverage(source_file) %> %
+      <% runtime_percentage = result.runtime_relevant_coverage(source_file) %>
+      <span class="<%= coverage_css_class(runtime_percentage) %>">
+        <%= runtime_percentage %> %
       </span>
       runtime covered
 
@@ -25,9 +26,9 @@
     </h4>
     <div>
       <b><%= source_file.lines_of_code %></b> relevant lines.
-      <b><%= result.runtime_relavent_lines(source_file) %></b> runtime relevant lines.
+      <b><%= result.runtime_relevant_lines(source_file) %></b> runtime relevant lines.
       <span class="green"><b><%= source_file.covered_lines.count %></b> lines covered</span> and
-      <span class="red"><b><%= source_file.missed_lines.count %></b> lines missed.</span>
+      <span class="<%= missed_lines_css_class(source_file.missed_lines.count) %>"><b><%= source_file.missed_lines.count %></b> lines missed.</span>
     </div>
     <div>
       Coverage first seen: <%= source_file.first_updated_at %>, last activity recorded:
@@ -45,6 +46,7 @@
             runtime:
             <%= result.file_with_type(source_file, Coverband::RUNTIME_TYPE)&.line_coverage(index) || 0 %>
             all: <%= line.coverage %>
+            last posted: <%= timeago(result.file_with_type(source_file, Coverband::RUNTIME_TYPE)&.line_coverage_posted(index), "-") %>
           </span><% end %>
           <% if line.skipped? %><span class="hits">skipped</span><% end %>
           <code class="ruby"><%= CGI.escapeHTML(line.src.chomp) %></code>

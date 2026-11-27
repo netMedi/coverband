@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
+require "coverband"
+
 begin
-  require 'rack'
+  require "rack"
 rescue LoadError
-  puts 'error loading Coverband web reporter as Rack is not available'
+  puts "error loading Coverband web reporter as Rack is not available"
 end
 
 module Coverband
@@ -11,88 +13,160 @@ module Coverband
     class Web
       attr_reader :request
 
-      def initialize
-        full_path = Gem::Specification.find_by_name('coverband').full_gem_path
-        @static = Rack::Static.new(self,
-                                   root: File.expand_path('public', full_path),
-                                   urls: [/.*\.css/, /.*\.js/, /.*\.gif/, /.*\.png/])
+      CSP_HEADER = [
+        "default-src 'self' https: http:",
+        "child-src 'self'",
+        "connect-src 'self' https: http: wss: ws:",
+        "font-src 'self' https: http:",
+        "frame-src 'self'",
+        "img-src 'self' https: http: data:",
+        "manifest-src 'self'",
+        "media-src 'self'",
+        "object-src 'none'",
+        "script-src 'self' https: http: 'unsafe-inline'",
+        "style-src 'self' https: http: 'unsafe-inline'",
+        "worker-src 'self'",
+        "base-uri 'self'"
+      ].join("; ").freeze
+
+      def init_web
+        full_path = Gem::Specification.find_by_name("coverband").full_gem_path
+        # Rack::Files was introduced in Rack 2.0; Rack 1.x uses Rack::File
+        rack_file_server = defined?(Rack::Files) ? Rack::Files : Rack::File
+        @file_server = rack_file_server.new(
+          File.expand_path("public", full_path)
+        )
       end
 
       def check_auth
         return true unless Coverband.configuration.password
 
-        auth_header = request.get_header('HTTP_AUTHORIZATION')
-        return unless auth_header
+        auth = Rack::Auth::Basic::Request.new(request.env)
+        return false unless auth.provided? && auth.basic? && auth.credentials
 
-        Coverband.configuration.password == Base64.decode64(auth_header.split[1]).split(':')[1]
+        # credentials splits on the first colon only, so passwords may contain one
+        Rack::Utils.secure_compare(Coverband.configuration.password.to_s, auth.credentials.last.to_s)
+      end
+
+      def self.call(env)
+        @app ||= new
+        @app.call(env)
       end
 
       def call(env)
         @request = Rack::Request.new(env)
 
-        return [401, { 'www-authenticate' => 'Basic realm=""' }, ['']] unless check_auth
+        return [401, {"www-authenticate" => 'Basic realm=""'}, [""]] unless check_auth
 
-        if request.post?
-          case request.path_info
-          when %r{\/clear_view_tracking_file}
-            clear_view_tracking_file
-          when %r{\/clear_view_tracking}
-            clear_view_tracking
-          when %r{\/clear_file}
-            clear_file
-          when %r{\/clear}
-            clear
-          else
-            [404, { 'Content-Type' => 'text/html' }, ['404 error!']]
+        request_path_info = (request.path_info == "") ? "/" : request.path_info
+        tracker_route = false
+        Coverband.configuration.trackers.each do |tracker|
+          if request_path_info.match(tracker.class::REPORT_ROUTE)
+            tracker_route = true
+            if request_path_info =~ %r{/clear_.*_key}
+              return clear_abstract_tracking_key(tracker)
+            elsif request_path_info =~ %r{/clear_.*}
+              return clear_abstract_tracking(tracker)
+            else
+              return [200, {"content-type" => "text/html"}, [display_abstract_tracker(tracker)]]
+            end
           end
-        else
-          case request.path_info
-          when /.*\.(css|js|gif|png)/
-            @static.call(env)
-          when %r{\/settings}
-            [200, { 'Content-Type' => 'text/html' }, [settings]]
-          when %r{\/view_tracker_data}
-            [200, { 'Content-Type' => 'text/json' }, [view_tracker_data]]
-          when %r{\/view_tracker}
-            [200, { 'Content-Type' => 'text/html' }, [view_tracker]]
-          when %r{\/enriched_debug_data}
-            [200, { 'Content-Type' => 'text/json' }, [enriched_debug_data]]
-          when %r{\/debug_data}
-            [200, { 'Content-Type' => 'text/json' }, [debug_data]]
-          when %r{\/load_file_details}
-            [200, { 'Content-Type' => 'text/json' }, [load_file_details]]
-          when %r{\/$}
-            [200, { 'Content-Type' => 'text/html' }, [index]]
+        end
+
+        unless tracker_route
+          if request.post?
+            case request_path_info
+            when %r{/clear_file}
+              clear_file
+            when %r{/clear}
+              clear
+            else
+              [404, coverband_headers, ["404 error!"]]
+            end
           else
-            [404, { 'Content-Type' => 'text/html' }, ['404 error!']]
+            case request_path_info
+            when /.*\.(css|js|gif|png)/
+              @file_server.get(env)
+            when %r{/settings}
+              [200, coverband_headers, [settings]]
+            when %r{/view_tracker_data}
+              [200, coverband_headers(content_type: "text/json"), [view_tracker_data]]
+            when %r{/enriched_debug_data}
+              [200, coverband_headers(content_type: "text/json"), [enriched_debug_data]]
+            when %r{/debug_data}
+              [200, coverband_headers(content_type: "text/json"), [debug_data]]
+            when %r{/load_file_details}
+              [200, coverband_headers(content_type: "text/json"), [load_file_details]]
+            when %r{/json}
+              [200, coverband_headers(content_type: "text/json"), [json]]
+            when %r{/report_json}
+              [200, coverband_headers(content_type: "text/json"), [report_json]]
+            when %r{/$}
+              [200, coverband_headers, [index]]
+            else
+              [404, coverband_headers, ["404 error!"]]
+            end
           end
         end
       end
 
       def index
-        notice = "<strong>Notice:</strong> #{Rack::Utils.escape_html(request.params['notice'])}<br/>"
-        notice = request.params['notice'] ? notice : ''
+        notice = "<strong>Notice:</strong> #{Rack::Utils.escape_html(request.params["notice"])}<br/>"
+        notice = request.params["notice"] ? notice : ""
+        notice += storage_notices(Coverband.configuration.store, subject: "coverage")
+        page = (request.params["page"] || 1).to_i
+        options = {
+          static: false,
+          base_path: base_path,
+          notice: notice,
+          open_report: false
+        }
+        options[:page] = page if Coverband.configuration.paged_reporting
         Coverband::Reporters::HTMLReport.new(Coverband.configuration.store,
-                                             static: false,
-                                             base_path: base_path,
-                                             notice: notice,
-                                             open_report: false).report
+          options).report
+      end
+
+      def json
+        Coverband::Reporters::JSONReport.new(
+          Coverband.configuration.store,
+          line_coverage: request.params["line_coverage"] == "true"
+        ).report
+      end
+
+      def report_json
+        report_options = {
+          as_report: true,
+          base_path: base_path
+        }
+        report_options[:page] = (request.params["page"] || 1).to_i if request.params["page"]
+        Coverband::Reporters::JSONReport.new(
+          Coverband.configuration.store,
+          report_options
+        ).report
       end
 
       def settings
+        return "" if Coverband.configuration.hide_settings
         Coverband::Utils::HTMLFormatter.new(nil, base_path: base_path).format_settings!
       end
 
-      def view_tracker
-        notice = "<strong>Notice:</strong> #{Rack::Utils.escape_html(request.params['notice'])}<br/>"
-        notice = request.params['notice'] ? notice : ''
-        Coverband::Utils::HTMLFormatter.new(nil,
-                                            notice: notice,
-                                            base_path: base_path).format_view_tracker!
+      def display_abstract_tracker(tracker)
+        notice = "<strong>Notice:</strong> #{Rack::Utils.escape_html(request.params["notice"])}<br/>"
+        notice = request.params["notice"] ? notice : ""
+        notice += storage_notices(tracker, subject: "tracker")
+        used_keys_sort = tracker_used_keys_sort_mode(tracker)
+        options = {
+          tracker: tracker,
+          notice: notice,
+          base_path: base_path,
+          used_keys_sort: used_keys_sort,
+          sorted_used_keys: sorted_tracker_used_keys(tracker, used_keys_sort)
+        }
+        Coverband::Utils::HTMLFormatter.new(nil, options).format_abstract_tracker!
       end
 
       def view_tracker_data
-        Coverband::Collectors::ViewTracker.new(store: Coverband.configuration.store).as_json
+        Coverband::Collectors::ViewTracker.new.as_json
       end
 
       def debug_data
@@ -101,73 +175,159 @@ module Coverband
 
       def enriched_debug_data
         Coverband::Reporters::HTMLReport.new(Coverband.configuration.store,
-                                             static: false,
-                                             base_path: base_path,
-                                             notice: '',
-                                             open_report: false).report_data
+          static: false,
+          base_path: base_path,
+          notice: "",
+          open_report: false).report_data
       end
 
       def load_file_details
-        filename = request.params['filename']
+        filename = request.params["filename"]
         Coverband::Reporters::HTMLReport.new(Coverband.configuration.store,
-                                             filename: filename,
-                                             base_path: base_path,
-                                             open_report: false).file_details
+          filename: filename,
+          base_path: base_path,
+          open_report: false).file_details
       end
 
       def clear
-        if Coverband.configuration.web_enable_clear
-          Coverband.configuration.store.clear!
-          notice = 'coverband coverage cleared'
+        notice = if Coverband.configuration.web_enable_clear
+          if Coverband.configuration.store.clear! == false
+            "coverage clear failed, the store did not accept the write"
+          else
+            "coverband coverage cleared"
+          end
         else
-          notice = 'web_enable_clear isnt enabled in your configuration'
+          "web_enable_clear isn't enabled in your configuration"
         end
-        [301, { 'Location' => "#{base_path}?notice=#{notice}" }, []]
+        [302, {"Location" => "#{base_path}?notice=#{notice}"}, []]
       end
 
       def clear_file
         if Coverband.configuration.web_enable_clear
-          filename = request.params['filename']
+          filename = request.params["filename"]
           Coverband.configuration.store.clear_file!(filename)
-          notice = "coverage for file #{filename} cleared"
+          notice = "coverage clear submitted for file #{filename}, applied within a reporting cycle"
         else
-          notice = 'web_enable_clear isnt enabled in your configuration'
+          notice = "web_enable_clear isn't enabled in your configuration"
         end
-        [301, { 'Location' => "#{base_path}?notice=#{notice}" }, []]
+        [302, {"Location" => "#{base_path}?notice=#{notice}"}, []]
       end
 
-      def clear_view_tracking
-        if Coverband.configuration.web_enable_clear
-          tracker = Coverband::Collectors::ViewTracker.new(store: Coverband.configuration.store)
-          tracker.reset_recordings
-          notice = 'view tracking reset'
-        else
-          notice = 'web_enable_clear isnt enabled in your configuration'
-        end
-        [301, { 'Location' => "#{base_path}/view_tracker?notice=#{notice}" }, []]
+      ###
+      # A cache can drop what we wrote, and a conflicted delta can outlive its
+      # retention caps. Both are repaired as far as they can be, but the numbers
+      # on screen are partial after either, so say so rather than implying the
+      # report is complete.
+      ###
+      ###
+      # Nothing is lost, but nothing is arriving either, and an empty tab reads
+      # exactly like an app that used nothing. Process-local, unlike a recorded
+      # loss -- when the failure is that nothing can be stored, what this process
+      # is holding is the only evidence there is.
+      ###
+      def storage_notices(source, subject:)
+        health = Coverband::StorageHealth.for_source(source)
+        data_loss_notice(health, subject: subject) + unwritten_notice(health, subject: subject)
       end
 
-      def clear_view_tracking_file
-        if Coverband.configuration.web_enable_clear
-          tracker = Coverband::Collectors::ViewTracker.new(store: Coverband.configuration.store)
-          filename = request.params['filename']
-          tracker.clear_file!(filename)
-          notice = "coverage for file #{filename} cleared"
+      def unwritten_notice(health, subject:)
+        held = health[:unwritten]
+        return "" unless held
+
+        deltas = held[:deltas]
+        "<strong>Notice:</strong> #{deltas} #{subject} #{(deltas == 1) ? "report" : "reports"} " \
+          "could not be stored, the oldest since #{held[:since]}. What is shown is missing them, " \
+          "and the log says why each write was refused.<br/>"
+      end
+
+      def data_loss_notice(health, subject:)
+        loss = health[:data_loss]
+        return "" unless loss
+
+        detail = Rack::Utils.escape_html(loss[:detail].to_s)
+        kind = Rack::Utils.escape_html(loss[:kind])
+        lead, consequence = data_loss_wording(kind, subject)
+        "<strong>Notice:</strong> #{lead} at #{loss[:at]} " \
+          "(#{kind}): #{detail}. #{consequence}<br/>"
+      end
+
+      # a forfeited retry is not lost data -- that work is in the document unless
+      # another writer clobbered the write it went out in -- so it must not read
+      # like a real eviction
+      def data_loss_wording(kind, subject)
+        if kind == "unconfirmed_dropped"
+          ["some #{subject} data may be undercounted",
+            "Affected only if another process overwrote that write."]
         else
-          notice = 'web_enable_clear isnt enabled in your configuration'
+          ["#{subject} data was lost", "Results before that point are unavailable."]
         end
-        [301, { 'Location' => "#{base_path}/view_tracker?notice=#{notice}" }, []]
+      end
+
+      def clear_abstract_tracking(tracker)
+        notice = if !Coverband.configuration.web_enable_clear
+          "web_enable_clear isn't enabled in your configuration"
+        elsif tracker.reset_recordings == false
+          # a reset whose pointer write didn't land hasn't happened, and saying
+          # otherwise leaves the operator believing data is gone when it is not
+          "#{tracker.title} tracking reset failed, the store did not accept the write"
+        else
+          "#{tracker.title} tracking reset"
+        end
+        [302, {"Location" => "#{base_path}/#{tracker.route}?notice=#{notice}"}, []]
+      end
+
+      def clear_abstract_tracking_key(tracker)
+        if Coverband.configuration.web_enable_clear
+          key = request.params["key"]
+          tracker.clear_key!(key)
+          notice = "coverage for #{tracker.title} #{key} clear submitted, applied within a reporting cycle"
+        else
+          notice = "web_enable_clear isn't enabled in your configuration"
+        end
+        [302, {"Location" => "#{base_path}/#{tracker.route}?notice=#{notice}"}, []]
       end
 
       private
+
+      def tracker_used_keys_sort_mode(tracker)
+        requested_sort = request.params["used_sort"]
+        return requested_sort if %w[alpha last_active].include?(requested_sort)
+
+        views_tracker?(tracker) ? "last_active" : "alpha"
+      end
+
+      def sorted_tracker_used_keys(tracker, used_keys_sort)
+        used_keys = tracker.used_keys
+        sorted_pairs = if used_keys_sort == "last_active"
+          used_keys.sort_by { |_key, time_at| -time_at.to_i }
+        else
+          used_keys.sort_by { |key, _time_at| key.to_s }
+        end
+        sorted_pairs.to_h
+      end
+
+      def views_tracker?(tracker)
+        tracker.route == Coverband::Collectors::ViewTracker::REPORT_ROUTE
+      end
+
+      def coverband_headers(content_type: "text/html")
+        web_headers = {
+          "content-type" => content_type
+        }
+        web_headers["content-security-policy-report-only"] = CSP_HEADER if Coverband.configuration.csp_policy
+        web_headers
+      end
 
       # This method should get the root mounted endpoint
       # for example if the app is mounted like so:
       # mount Coverband::Web, at: '/coverage'
       # "/coverage/collect_coverage?" become:
       # /coverage/
+      # NOTE: DO NOT let standardrb `autofix` this to regex match
+      # %r{\/.*\/}.match?(request.path) ? request.path.match("\/.*\/")[0] : "/"
+      # ^^ the above is NOT valid Ruby 2.3/2.4 even though rubocop / standard think it is
       def base_path
-        request.path =~ %r{\/.*\/} ? request.path.match("\/.*\/")[0] : '/'
+        (request.path =~ %r{/.*/}) ? request.path.match("/.*/")[0] : "/"
       end
     end
   end
